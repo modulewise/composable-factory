@@ -17,4 +17,3 @@ anyhow = "1"
 composable-factory = { path = ".." }
 wasm-encoder = "0.263"
 wit-bindgen = "0.63"
-wit-parser = "0.263"
