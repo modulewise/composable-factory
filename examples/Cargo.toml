@@ -15,5 +15,5 @@ edition = "2024"
 [workspace.dependencies]
 anyhow = "1"
 composable-factory = { path = ".." }
-wasm-encoder = "0.263"
+wasm-encoder = "0.264"
 wit-bindgen = "0.63"

@@ -334,7 +334,8 @@ impl Value {
             Slot::Memory { .. } => {
                 // Read into locals of the value's own flat types, by the same
                 // copy that moves any value between memory and locals.
-                let flats = abi::flat_types(self.ty.ctx.resolve(), self.ty.wit())?;
+                let ctx = &self.ty.ctx;
+                let flats = abi::flat_types(ctx.resolve(), ctx.world(), self.ty.wit())?;
                 let locals: Vec<Local> = flats
                     .into_iter()
                     .map(|core| Local::new(self.local(core), core))
@@ -411,9 +412,10 @@ impl Value {
     pub fn coerce(&self, target: impl Into<wit_parser::Type>) -> Result<Value> {
         let target = target.into();
         let resolve = self.ty.ctx.resolve();
+        let world = self.ty.ctx.world();
         let from = self.ty.wit();
-        let from_flats = abi::flat_types(resolve, from)?;
-        let to_flats = abi::flat_types(resolve, target)?;
+        let from_flats = abi::flat_types(resolve, world, from)?;
+        let to_flats = abi::flat_types(resolve, world, target)?;
         if from_flats.len() > 1 || to_flats.len() > 1 {
             bail!(
                 "coerce: single-flat scalars only; {from:?} -> {target:?} spans more than one \
@@ -2375,6 +2377,7 @@ impl ImportedFunction {
     /// call blocks, which depends on the import's implementation.
     pub fn call(&self, args: &[Value]) -> Result<Option<Value>> {
         let resolve = self.ctx.resolve();
+        let world = self.ctx.world();
         if args.len() != self.func.params.len() {
             bail!(
                 "call: '{}' expects {} args, got {}",
@@ -2397,7 +2400,7 @@ impl ImportedFunction {
         }
         // The retarea must be allocated before the args are pushed, so that
         // the args are the ones at the top of the stack when the call runs.
-        let retarea = abi::import_returns_indirectly(resolve, &self.func)
+        let retarea = abi::import_returns_indirectly(resolve, world, &self.func)
             .then(|| {
                 let ty = self
                     .func
@@ -2416,7 +2419,7 @@ impl ImportedFunction {
         // Past the flat limit, the args are passed as a pointer to a single
         // record that holds the params in declaration order, written before
         // anything is pushed.
-        if abi::import_takes_params_indirectly(resolve, &self.func) {
+        if abi::import_takes_params_indirectly(resolve, world, &self.func) {
             let types: Vec<wit_parser::Type> = self.func.params.iter().map(|p| p.ty).collect();
             let layout = self.ctx.layout();
             let base = self.emitter.local(ValType::I32);
@@ -2452,7 +2455,7 @@ impl ImportedFunction {
             Some(base) => Slot::at(base),
             // The result came back on the stack, so set it into a local.
             None => {
-                let flats = abi::flat_types(resolve, result_ty.wit())?;
+                let flats = abi::flat_types(resolve, world, result_ty.wit())?;
                 let core = flats.first().copied().unwrap_or(ValType::I32);
                 let local = Local::new(self.emitter.local(core), core);
                 self.emitter.emit(Instruction::LocalSet(local.index));
@@ -2736,9 +2739,10 @@ impl ExportedFunctionParam {
     /// in the body's locals, or in memory when too many params to flatten.
     pub fn receive(&self) -> Result<Value> {
         let resolve = self.ctx.resolve();
+        let world = self.ctx.world();
         // Past the flat limit, the only core param is a pointer to a record
         // holding the params in declaration order, so this is a field of that.
-        if abi::export_takes_params_indirectly(resolve, &self.func) {
+        if abi::export_takes_params_indirectly(resolve, world, &self.func) {
             let types: Vec<wit_parser::Type> = self.func.params.iter().map(|p| p.ty).collect();
             let offset = self.ctx.layout().field_offsets(types.iter())[self.index];
             return Ok(Value::new(
@@ -2749,9 +2753,9 @@ impl ExportedFunctionParam {
         }
         let mut first = 0u32;
         for earlier in &self.func.params[..self.index] {
-            first += abi::flat_types(resolve, earlier.ty)?.len() as u32;
+            first += abi::flat_types(resolve, world, earlier.ty)?.len() as u32;
         }
-        let locals = abi::flat_types(resolve, self.ty)?
+        let locals = abi::flat_types(resolve, world, self.ty)?
             .into_iter()
             .enumerate()
             .map(|(offset, core)| Local::new(first + offset as u32, core))
