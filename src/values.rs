@@ -42,7 +42,7 @@ struct ModuleState {
 
 impl BuildContext {
     pub fn new(resolve: Rc<Resolve>, world: WorldId) -> Result<Self> {
-        let layout = Layout::new(&resolve)?;
+        let layout = Layout::new(&resolve, world)?;
         let imports = abi::import_entries(&resolve, world);
         let allocator = abi::allocator_index(&resolve, world);
         Ok(BuildContext {
@@ -538,7 +538,7 @@ impl<'a> Writer<'a> {
                     bail!("a scalar needs at least one local, got 0");
                 };
                 let constant = scalar_const(scalar, ty)?;
-                let core = abi::flat_types(self.ctx.resolve(), ty)?[0];
+                let core = abi::flat_types(self.ctx.resolve(), self.ctx.world(), ty)?[0];
                 self.emit(constant);
                 self.set_local(local, core)
             }
@@ -1139,7 +1139,7 @@ impl<'a> Writer<'a> {
         let any_flat =
             matches!(source.slot, Slot::Flat { .. }) || matches!(dest, Slot::Flat { .. });
         let width = if any_flat {
-            abi::flat_types(self.ctx.resolve(), source.ty)?.len()
+            abi::flat_types(self.ctx.resolve(), self.ctx.world(), source.ty)?.len()
         } else {
             0
         };
@@ -1570,7 +1570,7 @@ pub(crate) fn trap_if_beyond_u32(emitter: &Emitter, local: u32) {
 /// A list's elements always live in a heap block, but its `{pointer, length}`
 /// handle is two flats.
 pub(crate) fn reserve(ctx: &BuildContext, emitter: &Emitter, ty: wit_parser::Type) -> Result<Slot> {
-    let flats = abi::flat_types(ctx.resolve(), ty)?;
+    let flats = abi::flat_types(ctx.resolve(), ctx.world(), ty)?;
     if flats.len() > Resolve::MAX_FLAT_PARAMS {
         return Ok(reserve_memory(ctx, emitter, ty));
     }
@@ -1609,7 +1609,7 @@ pub(crate) fn member_slots(
     let mut cursor = 0usize;
     for (ty, offset) in types.iter().zip(offsets) {
         let width = match parent {
-            Slot::Flat { .. } => abi::flat_types(ctx.resolve(), *ty)?.len(),
+            Slot::Flat { .. } => abi::flat_types(ctx.resolve(), ctx.world(), *ty)?.len(),
             Slot::Memory { .. } => 0,
         };
         slots.push(parent.member(offset, cursor, cursor + width));
@@ -2193,7 +2193,7 @@ mod tests {
     /// Read a `ty` at local 0 into locals and push them, as `Value::push`
     /// does for a value in memory, returning the flats pushed.
     fn read(ctx: &BuildContext, emitter: &Emitter, ty: wit_parser::Type) -> Vec<ValType> {
-        let flats = abi::flat_types(ctx.resolve(), ty).expect("flat types");
+        let flats = abi::flat_types(ctx.resolve(), ctx.world(), ty).expect("flat types");
         let locals: Vec<Local> = flats
             .iter()
             .map(|core| Local::new(emitter.local(*core), *core))
@@ -2363,7 +2363,7 @@ mod tests {
             fields.join(", ")
         ));
         let wide = named_type(&ctx, "wide");
-        assert!(abi::flat_types(ctx.resolve(), wide).is_err());
+        assert!(abi::flat_types(ctx.resolve(), ctx.world(), wide).is_err());
         // Two params: the source and destination pointers.
         let emitter = Emitter::new(2);
         let source = ValueRef {

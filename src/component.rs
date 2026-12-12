@@ -149,7 +149,11 @@ impl FunctionBuilder {
         };
         // When the signature indicates an indirect return, the core result is
         // a pointer, so delivery requires a memory base to hand back.
-        let indirect = abi::export_returns_indirectly(self.ctx.resolve(), self.function.wit());
+        let indirect = abi::export_returns_indirectly(
+            self.ctx.resolve(),
+            self.ctx.world(),
+            self.function.wit(),
+        );
         let slot = if indirect {
             reserve_memory(&self.ctx, &self.emitter, ty.wit())
         } else {

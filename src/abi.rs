@@ -119,7 +119,7 @@ pub fn export_entries(resolve: &Resolve, world: WorldId) -> Vec<ExportEntry> {
         entries.push(ExportEntry {
             interface: key.cloned(),
             func: func.name.clone(),
-            param_count: core_signature(resolve, func, variant).0.len() as u32,
+            param_count: core_signature(resolve, world, func, variant).0.len() as u32,
             async_index,
         });
     }
@@ -205,9 +205,9 @@ pub struct Layout {
 
 impl Layout {
     /// Built once per resolve, since it walks every type in the arena.
-    pub fn new(resolve: &Resolve) -> Result<Self> {
+    pub fn new(resolve: &Resolve, world: WorldId) -> Result<Self> {
         let mut sizes = SizeAlign::default();
-        sizes.fill(resolve)?;
+        sizes.fill(resolve, world)?;
         Ok(Layout { sizes })
     }
 
@@ -246,10 +246,10 @@ impl Layout {
 }
 
 /// A type's core representation, in canonical flattening order.
-pub fn flat_types(resolve: &Resolve, ty: wit_parser::Type) -> Result<Vec<ValType>> {
+pub fn flat_types(resolve: &Resolve, world: WorldId, ty: wit_parser::Type) -> Result<Vec<ValType>> {
     let mut buffer = [WasmType::I32; 64];
     let mut flat = wit_parser::abi::FlatTypes::new(&mut buffer);
-    if !resolve.push_flat(&ty, &mut flat) {
+    if !resolve.push_flat(world, &ty, &mut flat) {
         bail!("type {ty:?} flattens to more than 64 core values");
     }
     Ok(flat.to_vec().iter().map(|&ty| val_type(ty)).collect())
@@ -258,19 +258,20 @@ pub fn flat_types(resolve: &Resolve, ty: wit_parser::Type) -> Result<Vec<ValType
 /// A function's core signature under `variant`.
 pub fn core_signature(
     resolve: &Resolve,
+    world: WorldId,
     func: &Function,
     variant: AbiVariant,
 ) -> (Vec<ValType>, Vec<ValType>) {
-    val_types(&resolve.wasm_signature(variant, func))
+    val_types(&resolve.wasm_signature(world, variant, func))
 }
 
 /// Whether an exported function writes its result into memory.
-pub fn export_returns_indirectly(resolve: &Resolve, func: &Function) -> bool {
+pub fn export_returns_indirectly(resolve: &Resolve, world: WorldId, func: &Function) -> bool {
     if func.kind.is_async() {
         // For an async export, `task.return` delivers a result via its params,
         // so the flat param limit decides whether those params are indirect.
         return match func.result {
-            Some(ty) => match flat_types(resolve, ty) {
+            Some(ty) => match flat_types(resolve, world, ty) {
                 Ok(flats) => flats.len() > Resolve::MAX_FLAT_PARAMS,
                 // Exceeds even the 64-slot buffer for flats.
                 Err(_) => true,
@@ -278,25 +279,27 @@ pub fn export_returns_indirectly(resolve: &Resolve, func: &Function) -> bool {
             None => false,
         };
     }
-    resolve.wasm_signature(export_variant(func), func).retptr
+    resolve
+        .wasm_signature(world, export_variant(func), func)
+        .retptr
 }
 
 /// Whether an imported function writes its result into memory.
-pub fn import_returns_indirectly(resolve: &Resolve, func: &Function) -> bool {
-    resolve.wasm_signature(import_variant(), func).retptr
+pub fn import_returns_indirectly(resolve: &Resolve, world: WorldId, func: &Function) -> bool {
+    resolve.wasm_signature(world, import_variant(), func).retptr
 }
 
 /// Whether an exported function receives its params in memory.
-pub fn export_takes_params_indirectly(resolve: &Resolve, func: &Function) -> bool {
+pub fn export_takes_params_indirectly(resolve: &Resolve, world: WorldId, func: &Function) -> bool {
     resolve
-        .wasm_signature(export_variant(func), func)
+        .wasm_signature(world, export_variant(func), func)
         .indirect_params
 }
 
 /// Whether a call to an imported function passes its params in memory.
-pub fn import_takes_params_indirectly(resolve: &Resolve, func: &Function) -> bool {
+pub fn import_takes_params_indirectly(resolve: &Resolve, world: WorldId, func: &Function) -> bool {
     resolve
-        .wasm_signature(import_variant(), func)
+        .wasm_signature(world, import_variant(), func)
         .indirect_params
 }
 
@@ -308,9 +311,10 @@ pub fn import_takes_params_indirectly(resolve: &Resolve, func: &Function) -> boo
 /// `task.return`.
 pub fn export_signature(
     resolve: &Resolve,
+    world: WorldId,
     func: &Function,
 ) -> (Vec<ValType>, Vec<ValType>, Option<Vec<ValType>>) {
-    let signature = resolve.wasm_signature(export_variant(func), func);
+    let signature = resolve.wasm_signature(world, export_variant(func), func);
     let (params, results) = val_types(&signature);
     let post_return = (!func.kind.is_async()).then(|| results.clone());
     (params, results, post_return)
@@ -416,7 +420,7 @@ pub fn core_module(
         imports.push(match entry {
             ImportEntry::Func { interface, func } => {
                 let declared = imported_function(resolve, world, interface.as_ref(), &func)?;
-                let (params, results) = core_signature(resolve, declared, import_variant());
+                let (params, results) = core_signature(resolve, world, declared, import_variant());
                 CoreImport {
                     module,
                     name: func,
@@ -437,7 +441,7 @@ pub fn core_module(
             continue;
         }
         let (module, name, signature) =
-            func.task_return_import(resolve, interface, Mangling::Legacy);
+            func.task_return_import(resolve, world, interface, Mangling::Legacy);
         let (params, results) = val_types(&signature);
         imports.push(CoreImport {
             module,
@@ -483,7 +487,7 @@ pub fn core_module(
             generated.interface.as_ref(),
             &generated.func,
         )?;
-        let (params, results, post_return) = export_signature(resolve, declared);
+        let (params, results, post_return) = export_signature(resolve, world, declared);
         let name = export_name(resolve, generated.interface.as_ref(), declared);
         if let Some(post_return_params) = post_return {
             post_returns.push(CoreFunction {
@@ -982,26 +986,26 @@ mod tests {
 
     #[test]
     fn primitives_flatten_to_one_core_value_each() {
-        let (resolve, _) = world(r"package test:flat; world w { export f: func(); }");
+        let (resolve, world) = world(r"package test:flat; world w { export f: func(); }");
         assert_eq!(
-            flat_types(&resolve, wit_parser::Type::U8).unwrap(),
+            flat_types(&resolve, world, wit_parser::Type::U8).unwrap(),
             vec![ValType::I32]
         );
         assert_eq!(
-            flat_types(&resolve, wit_parser::Type::S64).unwrap(),
+            flat_types(&resolve, world, wit_parser::Type::S64).unwrap(),
             vec![ValType::I64]
         );
         assert_eq!(
-            flat_types(&resolve, wit_parser::Type::F64).unwrap(),
+            flat_types(&resolve, world, wit_parser::Type::F64).unwrap(),
             vec![ValType::F64]
         );
     }
 
     #[test]
     fn a_string_flattens_to_a_pointer_and_a_length() {
-        let (resolve, _) = world(r"package test:text; world w { export f: func(); }");
+        let (resolve, world) = world(r"package test:text; world w { export f: func(); }");
         assert_eq!(
-            flat_types(&resolve, wit_parser::Type::String).unwrap(),
+            flat_types(&resolve, world, wit_parser::Type::String).unwrap(),
             vec![ValType::I32, ValType::I32]
         );
     }
@@ -1031,7 +1035,7 @@ mod tests {
         // A discriminant, then the joined payload where the string's pointer
         // and the u64 share one 64-bit slot, then the string's length.
         assert_eq!(
-            flat_types(&resolve, wit_parser::Type::Id(variant)).unwrap(),
+            flat_types(&resolve, w, wit_parser::Type::Id(variant)).unwrap(),
             vec![ValType::I32, ValType::I64, ValType::I32]
         );
     }
@@ -1045,7 +1049,7 @@ mod tests {
         ] {
             let (resolve, w) = world(wit);
             let (_, func) = only_function(&resolve, w);
-            let (_, results, post_return) = export_signature(&resolve, &func);
+            let (_, results, post_return) = export_signature(&resolve, w, &func);
             assert_eq!(results, vec![ValType::I32], "{wit}");
             assert_eq!(post_return, Some(results), "{wit}");
         }
@@ -1056,7 +1060,7 @@ mod tests {
         let (resolve, w) =
             world(r"package test:slow; world w { export f: async func() -> string; }");
         let (_, func) = only_function(&resolve, w);
-        let (.., post_return) = export_signature(&resolve, &func);
+        let (.., post_return) = export_signature(&resolve, w, &func);
         assert_eq!(post_return, None);
     }
 
@@ -1067,7 +1071,7 @@ mod tests {
         let (narrow, w) =
             world(r"package test:asyncnarrow; world w { export f: async func() -> u32; }");
         let (_, func) = only_function(&narrow, w);
-        assert!(!export_returns_indirectly(&narrow, &func), "one flat");
+        assert!(!export_returns_indirectly(&narrow, w, &func), "one flat");
 
         // Nine strings flatten to 18, past the limit of 16.
         let (wide, w) = world(
@@ -1082,12 +1086,12 @@ mod tests {
         );
         let (_, func) = only_function(&wide, w);
         assert_eq!(
-            flat_types(&wide, func.result.expect("a result"))
+            flat_types(&wide, w, func.result.expect("a result"))
                 .unwrap()
                 .len(),
             18
         );
-        assert!(export_returns_indirectly(&wide, &func), "eighteen flats");
+        assert!(export_returns_indirectly(&wide, w, &func), "eighteen flats");
     }
 
     #[test]
@@ -1139,8 +1143,8 @@ mod tests {
 
     #[test]
     fn primitive_sizes_are_their_byte_widths() {
-        let (resolve, _) = world(r"package test:sizes; world w { export f: func(); }");
-        let layout = Layout::new(&resolve).expect("layout");
+        let (resolve, world) = world(r"package test:sizes; world w { export f: func(); }");
+        let layout = Layout::new(&resolve, world).expect("layout");
         assert_eq!(layout.size(&wit_parser::Type::U8), 1);
         assert_eq!(layout.size(&wit_parser::Type::U16), 2);
         assert_eq!(layout.size(&wit_parser::Type::U32), 4);
@@ -1156,7 +1160,7 @@ mod tests {
               interface iface { record r { a: u8, b: u64, c: u8 } f: func(x: r); }
               world w { import iface; }",
         );
-        let layout = Layout::new(&resolve).expect("layout");
+        let layout = Layout::new(&resolve, w).expect("layout");
         let fields = [
             wit_parser::Type::U8,
             wit_parser::Type::U64,
@@ -1179,7 +1183,7 @@ mod tests {
               }
               world w { import iface; }",
         );
-        let layout = Layout::new(&resolve).expect("layout");
+        let layout = Layout::new(&resolve, w).expect("layout");
         let cases = [Some(&wit_parser::Type::U8), Some(&wit_parser::Type::U64)];
         // A 1-byte discriminant, then padding to the widest case's alignment.
         assert_eq!(layout.payload_offset(Int::U8, cases), 8);

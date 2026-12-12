@@ -218,8 +218,8 @@ fn escape(name: &str) -> String {
 }
 
 /// Whether `name` is a WIT keyword. A copy of wit-component's private
-/// `is_keyword` (`src/printing.rs` in wit-component 0.263), which escapes the
-/// same names when printing WIT.
+/// `is_keyword` (`src/printing.rs`), which escapes the same names when
+/// printing WIT.
 fn is_keyword(name: &str) -> bool {
     matches!(
         name,

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Result, anyhow, bail};
-use wit_parser::{InterfaceId, Resolve, TypeId, WorldId, WorldItem, WorldKey};
+use wit_parser::{InterfaceId, Resolve, TypeDefKind, TypeId, WorldId, WorldItem, WorldKey};
 
 use crate::component::Component;
 use crate::wit::Selection;
@@ -227,6 +227,26 @@ impl WorldBuilder {
         for source in sources {
             self.resolve
                 .merge_worlds(source, world, &mut wit_parser::CloneMaps::default())?;
+        }
+        // An interface that is both imported and exported becomes two
+        // interfaces, so a type the world imports and exports are
+        // distinguished by id.
+        self.resolve.generate_nominal_type_ids(world);
+        // A resource in an exported interface is one that the component itself
+        // defines, and a factory does not yet have a way to implement that.
+        for (key, item) in &self.resolve.worlds[world].exports {
+            let WorldItem::Interface { id, .. } = item else {
+                continue;
+            };
+            for (name, ty) in &self.resolve.interfaces[*id].types {
+                if matches!(self.resolve.types[*ty].kind, TypeDefKind::Resource) {
+                    bail!(
+                        "exported interface '{}' defines the resource '{name}': \
+                         exporting a resource is not supported",
+                        self.resolve.name_world_key(key)
+                    );
+                }
+            }
         }
         Ok((self.resolve, world))
     }
