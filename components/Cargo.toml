@@ -16,4 +16,4 @@ repository = "https://github.com/modulewise/composable-factory"
 [workspace.dependencies]
 http-api-adapter = { path = "../crates/http-api-adapter" }
 serde_json = "1"
-wit-bindgen = "0.63"
+wit-bindgen = "0.64"

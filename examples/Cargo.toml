@@ -16,4 +16,4 @@ edition = "2024"
 anyhow = "1"
 composable-factory = { path = ".." }
 wasm-encoder = "0.264"
-wit-bindgen = "0.63"
+wit-bindgen = "0.64"
